@@ -189,7 +189,8 @@ async function openCam(){
   if(!is916(w,h)){ /* tenta o modo 16:9 da câmera, que em pé vira 9:16 */
     try{await track.applyConstraints({width:{ideal:1920},height:{ideal:1080},frameRate:{ideal:30}});[w,h]=await dims()}catch(e){}
   }
-  direct=is916(w,h)||!cv.captureStream;
+  /* grava sempre direto da câmera: o caminho pelo canvas congela a imagem no celular (áudio segue e o vídeo para). O enquadramento 9:16 é feito na edição. */
+  direct=true;
   document.body.classList.toggle('cv',!direct);
   if(!direct)startDraw();
   setupZoom();
@@ -236,7 +237,7 @@ function startRec(){
   const iv=setInterval(()=>{n--;if(n>0){c.textContent=n;return}
     clearInterval(iv);c.style.display='none';
     const m=mime();chunks=[];
-    rec=new MediaRecorder(recStream(),m?{mimeType:m,videoBitsPerSecond:12e6,audioBitsPerSecond:192e3}:undefined);
+    rec=new MediaRecorder(recStream(),m?{mimeType:m,videoBitsPerSecond:8e6,audioBitsPerSecond:192e3}:undefined);
     rec.ondataavailable=e=>{if(e.data.size)chunks.push(e.data)};
     rec.onstop=finish;
     rec.start();keepAwake(true);
