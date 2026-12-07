@@ -37,7 +37,7 @@ select,.b{min-height:44px;border-radius:12px;border:1px solid #333;background:va
 .sheet p{color:#ccc}
 .go{background:var(--acc);border-color:var(--acc);color:#000;font-weight:800}
 textarea{width:100%;min-height:50vh;border-radius:12px;border:1px solid #333;background:#111;padding:12px;font-size:16px;-webkit-user-select:text;user-select:text}
-#prev{width:100%;max-height:55vh;border-radius:12px;background:#111}
+#prev{width:100%;max-height:55vh;object-fit:contain;border-radius:12px;background:#111}
 </style>
 </head>
 <body>
@@ -80,6 +80,7 @@ textarea{width:100%;min-height:50vh;border-radius:12px;border:1px solid #333;bac
 <section class="sheet" id="done">
   <h2>Vídeo gravado</h2>
   <video id="prev" playsinline controls></video>
+  <p id="fmt"></p>
   <div class="row">
     <button class="b go" id="share">Salvar no celular</button>
     <a class="b" id="dl" style="display:grid;place-items:center;text-decoration:none">Baixar arquivo</a>
@@ -160,8 +161,25 @@ async function openCam(){
     $('cam').srcObject=stream;$('start').classList.remove('on');
   }catch(e){$('err').textContent='Não consegui abrir a câmera: '+e.message+'. Confira a permissão de câmera e microfone do navegador.'}
 }
+/* Reels: 1080x1920 (9:16), 30 fps, MP4 H.264 + AAC */
+const W=1080,H=1920,FPS=30;
+let cv=null,cx=null,drawing=false;
+function draw(){
+  if(!drawing)return;
+  const v=$('cam'),vw=v.videoWidth,vh=v.videoHeight;
+  if(vw&&vh){const k=Math.max(W/vw,H/vh),dw=vw*k,dh=vh*k;cx.drawImage(v,(W-dw)/2,(H-dh)/2,dw,dh)}
+  requestAnimationFrame(draw);
+}
+function recStream(){
+  if(!cv){cv=document.createElement('canvas');cv.width=W;cv.height=H;cx=cv.getContext('2d',{alpha:false});cx.fillStyle='#000';cx.fillRect(0,0,W,H)}
+  if(!cv.captureStream)return stream;
+  drawing=true;draw();
+  const s=cv.captureStream(FPS);
+  stream.getAudioTracks().forEach(t=>s.addTrack(t));
+  return s;
+}
 function mime(){
-  const c=['video/mp4;codecs=avc1,mp4a','video/mp4','video/webm;codecs=vp9,opus','video/webm'];
+  const c=['video/mp4;codecs=avc1.640028,mp4a.40.2','video/mp4;codecs=avc1.42E01E,mp4a.40.2','video/mp4;codecs=avc1,mp4a.40.2','video/mp4;codecs=avc1,mp4a','video/mp4','video/webm;codecs=vp9,opus','video/webm'];
   return c.find(m=>window.MediaRecorder&&MediaRecorder.isTypeSupported(m))||'';
 }
 function startRec(){
@@ -171,7 +189,7 @@ function startRec(){
   const iv=setInterval(()=>{n--;if(n>0){c.textContent=n;return}
     clearInterval(iv);c.style.display='none';
     const m=mime();chunks=[];
-    rec=new MediaRecorder(stream,m?{mimeType:m,videoBitsPerSecond:8e6}:undefined);
+    rec=new MediaRecorder(recStream(),m?{mimeType:m,videoBitsPerSecond:8e6,audioBitsPerSecond:128e3}:undefined);
     rec.ondataavailable=e=>{if(e.data.size)chunks.push(e.data)};
     rec.onstop=finish;
     rec.start(1000);
@@ -183,6 +201,7 @@ function startRec(){
 function tick(){const s=Math.floor((Date.now()-t0)/1000);$('time').textContent=Math.floor(s/60)+':'+String(s%60).padStart(2,'0')}
 function stopRec(){if(rec&&rec.state!=='inactive')rec.stop();hold();clearInterval(clock);document.body.classList.remove('recording')}
 function finish(){
+  drawing=false;
   const type=rec.mimeType||'video/mp4';
   const ext=type.includes('mp4')?'mp4':'webm';
   blob=new Blob(chunks,{type});
@@ -190,6 +209,7 @@ function finish(){
   file=new File([blob],name,{type});
   const url=URL.createObjectURL(blob);
   $('prev').src=url;$('dl').href=url;$('dl').download=name;
+  $('fmt').textContent=(ext==='mp4'&&!/vp8|vp9|av01|opus/i.test(type))?'1080×1920 · 9:16 · MP4 — pronto para o Reels.':'Atenção: este navegador não gravou em MP4 H.264 e o Instagram pode recusar o arquivo. Use o Safari (iPhone) ou o Chrome atualizado (Android).';
   $('done').classList.add('on');
 }
 
