@@ -17,9 +17,11 @@
 *{box-sizing:border-box;margin:0}
 html,body{height:100%;background:#000;color:var(--ink);font:16px/1.4 -apple-system,system-ui,Segoe UI,Roboto,sans-serif;overflow:hidden;-webkit-user-select:none;user-select:none}
 button,select,textarea{font:inherit;color:inherit}
-video#cam{position:fixed;left:0;top:0;width:2px;height:2px;opacity:0;pointer-events:none}
 /* preview = exatamente o quadro gravado (9:16), espelhado só na tela */
-canvas#view{position:fixed;inset:0;width:100%;height:100%;object-fit:contain;transform:scaleX(-1);background:#000}
+video#cam,canvas#view{position:fixed;inset:0;width:100%;height:100%;object-fit:contain;transform:scaleX(-1);background:#000}
+canvas#view{display:none}
+.cv canvas#view{display:block}
+#zl{display:none}.hz #zl{display:flex}
 /* texto perto da câmera: faixa no topo */
 #prompt{position:fixed;left:0;right:0;top:env(safe-area-inset-top);height:38vh;background:linear-gradient(rgba(0,0,0,.78) 75%,rgba(0,0,0,0));overflow:hidden;z-index:2}
 #scroll{position:absolute;left:0;right:0;top:0;padding:14vh 6vw 40vh;font-weight:700;line-height:1.3;will-change:transform}
@@ -65,7 +67,7 @@ textarea{width:100%;min-height:50vh;border-radius:12px;border:1px solid #333;bac
   <div class="row hide-rec">
     <label class="sl">Velocidade <input id="spd" type="range" min="1" max="10" value="4"></label>
     <label class="sl">Letra <input id="fnt" type="range" min="22" max="56" step="2" value="32"></label>
-    <label class="sl">Zoom <input id="zoom" type="range" min="0" max="100" value="50"></label>
+    <label class="sl" id="zl">Zoom <input id="zoom" type="range" min="0" max="100" value="0"></label>
   </div>
   <div class="row">
     <span id="time">0:00</span>
@@ -163,47 +165,65 @@ function frame(t){
 function go(){if(scrolling)return;scrolling=true;last=0;$('pause').textContent='❚❚';requestAnimationFrame(frame)}
 function hold(){scrolling=false;$('pause').textContent='▶'}
 
+/* Reels: 1080x1920 (9:16), 30 fps, MP4 H.264 + AAC.
+   Caminho principal: grava direto da câmera (codificador nativo do celular = fluido e nítido).
+   Canvas só entra se a câmera não entregar 9:16. */
+const W=1080,H=1920,FPS=30;
+const is916=(w,h)=>h>w&&Math.abs(w/h-9/16)<0.03;
+let track=null,direct=true,zcap=null,wake=null;
+const cv=$('view'),cx=cv.getContext('2d',{alpha:false});
+let drawing=false;
+const wait=ms=>new Promise(r=>setTimeout(r,ms));
+async function dims(){const v=$('cam');for(let i=0;i<30&&!v.videoWidth;i++)await wait(100);await wait(250);return [v.videoWidth,v.videoHeight]}
 async function openCam(){
   $('err').textContent='';
   try{
     stream=await navigator.mediaDevices.getUserMedia({
-      video:{facingMode:'user',width:{ideal:1440},height:{ideal:1920},frameRate:{ideal:30}},
-      audio:{echoCancellation:true,noiseSuppression:true}});
-    $('cam').srcObject=stream;$('start').classList.remove('on');
-    $('cam').play().catch(()=>{});startDraw();
-  }catch(e){$('err').textContent='Não consegui abrir a câmera: '+e.message+'. Confira a permissão de câmera e microfone do navegador.'}
+      video:{facingMode:'user',width:{ideal:1080},height:{ideal:1920},aspectRatio:{ideal:9/16},frameRate:{ideal:30}},
+      audio:{echoCancellation:false,autoGainControl:false,noiseSuppression:true,sampleRate:{ideal:48000}}});
+  }catch(e){$('err').textContent='Não consegui abrir a câmera: '+e.message+'. Confira a permissão de câmera e microfone do navegador.';return}
+  track=stream.getVideoTracks()[0];
+  const v=$('cam');v.srcObject=stream;v.play().catch(()=>{});
+  $('start').classList.remove('on');
+  let [w,h]=await dims();
+  if(!is916(w,h)){ /* tenta o modo 16:9 da câmera, que em pé vira 9:16 */
+    try{await track.applyConstraints({width:{ideal:1920},height:{ideal:1080},frameRate:{ideal:30}});[w,h]=await dims()}catch(e){}
+  }
+  direct=is916(w,h)||!cv.captureStream;
+  document.body.classList.toggle('cv',!direct);
+  if(!direct)startDraw();
+  setupZoom();
 }
-/* Reels: 1080x1920 (9:16), 30 fps, MP4 H.264 + AAC */
-const W=1080,H=1920,FPS=30;
-const cv=$('view'),cx=cv.getContext('2d',{alpha:false});
-const bl=document.createElement('canvas');bl.width=27;bl.height=48;const bx=bl.getContext('2d');
-let drawing=false,Z=50;
-/* zoom 0 = câmera inteira (sem corte), 50 = preenche a tela, 100 = 2x */
-function scaleFor(vw,vh){
-  const fit=Math.min(W/vw,H/vh),fill=Math.max(W/vw,H/vh);
-  return Z<=50?fit+(fill-fit)*(Z/50):fill*(1+(Z-50)/50);
+/* zoom óptico/hardware da câmera, quando o navegador permite */
+function setupZoom(){
+  const c=track&&track.getCapabilities?track.getCapabilities():{};
+  zcap=c.zoom&&c.zoom.max>c.zoom.min?c.zoom:null;
+  document.body.classList.toggle('hz',!!zcap);
+  if(zcap)applyZoom(st.get('hzoom',0));
 }
+function applyZoom(v){
+  $('zoom').value=v;st.set('hzoom',v);
+  if(!zcap)return;
+  const top=Math.min(zcap.max,zcap.min*3),z=zcap.min+(top-zcap.min)*v/100;
+  track.applyConstraints({advanced:[{zoom:z}]}).catch(()=>{});
+}
+/* plano B (câmera sem 9:16): recorta no canvas, desenhando só quando chega quadro novo */
 function draw(){
   if(!drawing)return;
   const v=$('cam'),vw=v.videoWidth,vh=v.videoHeight;
-  if(vw&&vh){
-    const k=scaleFor(vw,vh),dw=vw*k,dh=vh*k;
-    if(dw<W-1||dh<H-1){ /* fundo desfocado onde a imagem não cobre */
-      const f=Math.max(27/vw,48/vh);bx.drawImage(v,(27-vw*f)/2,(48-vh*f)/2,vw*f,vh*f);
-      cx.imageSmoothingEnabled=true;cx.drawImage(bl,0,0,W,H);cx.fillStyle='rgba(0,0,0,.35)';cx.fillRect(0,0,W,H);
-    }
-    cx.drawImage(v,(W-dw)/2,(H-dh)/2,dw,dh);
-  }
-  requestAnimationFrame(draw);
+  if(vw&&vh){const k=Math.max(W/vw,H/vh),dw=vw*k,dh=vh*k;cx.drawImage(v,(W-dw)/2,(H-dh)/2,dw,dh)}
+  v.requestVideoFrameCallback?v.requestVideoFrameCallback(draw):requestAnimationFrame(draw);
 }
-function startDraw(){if(drawing)return;cx.fillStyle='#000';cx.fillRect(0,0,W,H);drawing=true;requestAnimationFrame(draw)}
-function setZoom(v){Z=v;st.set('zoom',v)}
+function startDraw(){if(drawing)return;cx.fillStyle='#000';cx.fillRect(0,0,W,H);drawing=true;draw()}
 function recStream(){
-  if(!cv.captureStream)return stream;
+  if(direct)return stream;
   startDraw();
   const s=cv.captureStream(FPS);
   stream.getAudioTracks().forEach(t=>s.addTrack(t));
   return s;
+}
+async function keepAwake(on){
+  try{if(on&&navigator.wakeLock)wake=await navigator.wakeLock.request('screen');else if(wake){await wake.release();wake=null}}catch(e){}
 }
 function mime(){
   const c=['video/mp4;codecs=avc1.640028,mp4a.40.2','video/mp4;codecs=avc1.42E01E,mp4a.40.2','video/mp4;codecs=avc1,mp4a.40.2','video/mp4;codecs=avc1,mp4a','video/mp4','video/webm;codecs=vp9,opus','video/webm'];
@@ -216,17 +236,17 @@ function startRec(){
   const iv=setInterval(()=>{n--;if(n>0){c.textContent=n;return}
     clearInterval(iv);c.style.display='none';
     const m=mime();chunks=[];
-    rec=new MediaRecorder(recStream(),m?{mimeType:m,videoBitsPerSecond:8e6,audioBitsPerSecond:128e3}:undefined);
+    rec=new MediaRecorder(recStream(),m?{mimeType:m,videoBitsPerSecond:12e6,audioBitsPerSecond:192e3}:undefined);
     rec.ondataavailable=e=>{if(e.data.size)chunks.push(e.data)};
     rec.onstop=finish;
-    rec.start(1000);
+    rec.start();keepAwake(true);
     document.body.classList.add('recording');
     t0=Date.now();clock=setInterval(tick,250);
     go();
   },800);
 }
 function tick(){const s=Math.floor((Date.now()-t0)/1000);$('time').textContent=Math.floor(s/60)+':'+String(s%60).padStart(2,'0')}
-function stopRec(){if(rec&&rec.state!=='inactive')rec.stop();hold();clearInterval(clock);document.body.classList.remove('recording')}
+function stopRec(){keepAwake(false);if(rec&&rec.state!=='inactive')rec.stop();hold();clearInterval(clock);document.body.classList.remove('recording')}
 function finish(){
   const type=rec.mimeType||'video/mp4';
   const ext=type.includes('mp4')?'mp4':'webm';
@@ -247,7 +267,7 @@ $('top').onclick=()=>{hold();y=0;apply()};
 $('pick').onchange=e=>{cur=+e.target.value;st.set('cur',cur);hold();render()};
 $('spd').oninput=e=>st.set('spd',+e.target.value);
 $('fnt').oninput=e=>setFont(+e.target.value);
-$('zoom').oninput=e=>setZoom(+e.target.value);
+$('zoom').oninput=e=>applyZoom(+e.target.value);
 $('edit').onclick=()=>{hold();$('ta').value=S[cur].x;$('editor').classList.add('on')};
 $('cancel').onclick=()=>$('editor').classList.remove('on');
 $('save').onclick=()=>{S[cur].x=$('ta').value.trim();st.set('scripts',S);$('editor').classList.remove('on');render()};
@@ -261,7 +281,6 @@ $('again').onclick=()=>{$('done').classList.remove('on');URL.revokeObjectURL($('
 
 $('spd').value=st.get('spd',4);
 const f=st.get('fnt',32);$('fnt').value=f;setFont(f);
-Z=st.get('zoom',50);$('zoom').value=Z;
 render();
 if(!navigator.mediaDevices||!navigator.mediaDevices.getUserMedia){$('err').textContent='Este navegador não libera a câmera aqui. Abra o link direto no Safari ou no Chrome.'}
 }
