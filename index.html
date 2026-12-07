@@ -28,7 +28,8 @@ canvas#view{display:none}
 /* texto perto da câmera: faixa no topo */
 /* texto na tela inteira: nasce embaixo e sobe por cima da imagem */
 #prompt{position:fixed;left:0;right:0;top:env(safe-area-inset-top);bottom:calc(232px + env(safe-area-inset-bottom));background:rgba(12,14,22,.28);overflow:hidden;z-index:2;contain:strict}
-#scroll{position:absolute;left:0;right:0;top:0;padding:62vh 6vw 30vh;font-weight:700;line-height:1.3;will-change:transform;text-shadow:0 2px 3px rgba(0,0,0,.9),0 0 14px rgba(0,0,0,.75)}
+#scroll{position:absolute;left:0;right:0;top:0;padding:62vh 6vw 30vh;font-weight:700;line-height:1.3;will-change:transform;text-shadow:0 2px 2px #000}
+#alert{position:fixed;left:12px;right:12px;top:calc(env(safe-area-inset-top) + 8px);z-index:8;display:none;background:#b3261e;color:#fff;font-weight:700;border-radius:10px;padding:10px 12px;text-align:center}
 #scroll p{margin-bottom:.9em}
 #scroll .hook{color:var(--acc2)}
 #mark{position:fixed;left:0;right:0;top:calc(env(safe-area-inset-top) + 18vh);border-top:2px solid rgba(114,171,186,.75);z-index:3;pointer-events:none}
@@ -66,6 +67,7 @@ textarea{width:100%;min-height:50vh;border-radius:12px;border:1px solid var(--li
 <div id="prompt"><div id="scroll"></div></div>
 <div id="mark"></div>
 <div id="count"></div>
+<div id="alert">A câmera parou de mandar imagem. Pare e grave de novo.</div>
 
 <div id="ctl">
   <div class="row hide-rec">
@@ -87,7 +89,7 @@ textarea{width:100%;min-height:50vh;border-radius:12px;border:1px solid var(--li
 
 <section class="sheet on" id="start">
   <div class="brand"><img src="oxyn-ring.png" alt=""><div><b>Oxyn</b><small>group</small></div></div>
-  <h2>Teleprompter <small style="font-size:12px;font-weight:600;opacity:.5">v6</small></h2>
+  <h2>Teleprompter <small style="font-size:12px;font-weight:600;opacity:.5">v7</small></h2>
   <p>Toque para liberar a câmera e o microfone. O texto rola no topo da tela, perto da câmera frontal. Ao parar, o vídeo fica pronto para salvar.</p>
   <button class="b go" id="open">Abrir câmera</button>
   <p id="err" style="color:#ff8a80"></p>
@@ -105,7 +107,8 @@ textarea{width:100%;min-height:50vh;border-radius:12px;border:1px solid var(--li
   <h2>Vídeo gravado</h2>
   <video id="prev" playsinline controls></video>
   <p id="fmt"></p>
-  <p id="diag" style="font-size:12px;opacity:.6"></p>
+  <p id="diag" style="font-size:12px;opacity:.7;white-space:pre-wrap"></p>
+  <button class="b" id="copydiag">Copiar diagnóstico</button>
   <div class="row">
     <button class="b go" id="share">Salvar no celular</button>
     <a class="b" id="dl" style="display:grid;place-items:center;text-decoration:none">Baixar arquivo</a>
@@ -190,12 +193,14 @@ async function dims(){const v=$('cam');for(let i=0;i<30&&!v.videoWidth;i++)await
 async function openCam(){
   $('err').textContent='';
   try{
-    stream=await navigator.mediaDevices.getUserMedia({
-      /* modo seguro: resolução nativa da câmera (sem forçar retrato nem trocar no meio) e áudio padrão do aparelho */
-      video:{facingMode:'user',width:{ideal:1280},height:{ideal:720},frameRate:{ideal:30}},
-      audio:true});
+    /* quadros fixos: com pouca luz o iPhone derruba os quadros por segundo e o vídeo parece congelado */
+    const base={facingMode:'user',width:{ideal:1280},height:{ideal:720}};
+    try{stream=await navigator.mediaDevices.getUserMedia({video:{...base,frameRate:{min:24,ideal:30,max:30}},audio:true});fpsLock=true}
+    catch(e){stream=await navigator.mediaDevices.getUserMedia({video:{...base,frameRate:{ideal:30}},audio:true});fpsLock=false}
   }catch(e){$('err').textContent='Não consegui abrir a câmera: '+e.message+'. Confira a permissão de câmera e microfone do navegador.';return}
   track=stream.getVideoTracks()[0];
+  ['mute','unmute','ended'].forEach(ev=>track.addEventListener(ev,()=>log('trilha de vídeo: '+ev)));
+  stream.getAudioTracks().forEach(t=>t.addEventListener('ended',()=>log('trilha de áudio: ended')));
   const v=$('cam');v.srcObject=stream;v.play().catch(()=>{});
   $('start').classList.remove('on');
   await dims();
@@ -239,6 +244,18 @@ function mime(){
   const c=['video/mp4','video/webm'];
   return c.find(m=>window.MediaRecorder&&MediaRecorder.isTypeSupported(m))||'';
 }
+
+/* monitor: conta quadros que a câmera entrega por segundo durante a gravação */
+let fpsLock=false;const mon={on:false,n:0,sec:[],ev:[],low:0,t:null};
+function log(m){if(mon.on||rec)mon.ev.push(`${$('time').textContent} ${m}`)}
+function frameCount(){if(!mon.on)return;mon.n++;const v=$('cam');v.requestVideoFrameCallback?v.requestVideoFrameCallback(frameCount):requestAnimationFrame(frameCount)}
+function monStart(){
+  mon.on=true;mon.n=0;mon.sec=[];mon.ev=[];mon.low=0;$('alert').style.display='none';
+  const v=$('cam');if(v.requestVideoFrameCallback)v.requestVideoFrameCallback(frameCount);else mon.ev.push('sem contador de quadros neste navegador');
+  mon.t=setInterval(()=>{mon.sec.push(mon.n);mon.low=mon.n<3?mon.low+1:0;mon.n=0;if(mon.low>=2)$('alert').style.display='block';if(v.paused){log('prévia pausada, retomando');v.play().catch(()=>{})}},1000);
+}
+function monStop(){mon.on=false;clearInterval(mon.t);$('alert').style.display='none'}
+document.addEventListener('visibilitychange',()=>log('tela: '+document.visibilityState));
 function startRec(){
   if(!stream){$('start').classList.add('on');return}
   let n=3;const c=$('count');c.style.display='grid';c.textContent=n;
@@ -249,14 +266,15 @@ function startRec(){
     rec=new MediaRecorder(recStream(),m?{mimeType:m}:undefined);
     rec.ondataavailable=e=>{if(e.data.size)chunks.push(e.data)};
     rec.onstop=finish;
-    rec.start();keepAwake(true);
+    rec.onerror=e=>log('gravador erro: '+(e.error&&e.error.name||e.name||'?'));
+    rec.start();keepAwake(true);monStart();
     document.body.classList.add('recording');
     t0=Date.now();clock=setInterval(tick,250);
     go();
   },800);
 }
 function tick(){const s=Math.floor((Date.now()-t0)/1000);$('time').textContent=Math.floor(s/60)+':'+String(s%60).padStart(2,'0')}
-function stopRec(){keepAwake(false);if(rec&&rec.state!=='inactive')rec.stop();hold();clearInterval(clock);document.body.classList.remove('recording')}
+function stopRec(){monStop();keepAwake(false);if(rec&&rec.state!=='inactive')rec.stop();hold();clearInterval(clock);document.body.classList.remove('recording')}
 function finish(){
   const type=rec.mimeType||'video/mp4';
   const ext=type.includes('mp4')?'mp4':'webm';
@@ -265,7 +283,10 @@ function finish(){
   file=new File([blob],name,{type});
   const url=URL.createObjectURL(blob);
   $('prev').src=url;$('dl').href=url;$('dl').download=name;
-  {const ts=track&&track.getSettings?track.getSettings():{};$('diag').textContent=`v6 · ${ts.width||'?'}×${ts.height||'?'} · ${ts.frameRate?Math.round(ts.frameRate):'?'} fps · ${type} · ${(blob.size/1e6).toFixed(1)} MB · ${$('time').textContent}`}
+  {const ts=track&&track.getSettings?track.getSettings():{};
+   const fps=mon.sec.length?mon.sec.join(','):'sem leitura';
+   $('diag').textContent=[`v7 · ${navigator.userAgent.match(/OS [\d_]+/)?.[0]||''} · ${ts.width||'?'}x${ts.height||'?'} · ${ts.frameRate?Math.round(ts.frameRate):'?'}fps (trava ${fpsLock?'ok':'não'}) · ${type} · ${(blob.size/1e6).toFixed(1)}MB · ${$('time').textContent}`,
+     'quadros/s na tela: '+fps, 'tela visível: '+document.visibilityState, ...mon.ev].join('\n')}
   $('fmt').textContent=(ext==='mp4'&&!/vp8|vp9|av01|opus/i.test(type))?'MP4 pronto. O enquadramento 9:16 é feito na edição.':'Atenção: este navegador não gravou em MP4 H.264 e o Instagram pode recusar o arquivo. Use o Safari (iPhone) ou o Chrome atualizado (Android).';
   $('done').classList.add('on');
 }
@@ -288,6 +309,7 @@ $('share').onclick=async()=>{
   }catch(e){if(e.name==='AbortError')return}
   $('dl').click();
 };
+$('copydiag').onclick=()=>{const t=$('diag').textContent;try{navigator.clipboard.writeText(t).then(()=>{$('copydiag').textContent='Copiado'},()=>{$('copydiag').textContent='Selecione e copie o texto'})}catch(e){}};
 $('again').onclick=()=>{$('done').classList.remove('on');URL.revokeObjectURL($('prev').src);y=0;apply();$('time').textContent='0:00'};
 
 $('spd').value=st.get('spd',4);
