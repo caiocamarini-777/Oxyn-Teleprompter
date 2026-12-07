@@ -86,7 +86,7 @@ textarea{width:100%;min-height:50vh;border-radius:12px;border:1px solid var(--li
 
 <section class="sheet on" id="start">
   <div class="brand"><img src="oxyn-ring.png" alt=""><div><b>Oxyn</b><small>group</small></div></div>
-  <h2>Teleprompter</h2>
+  <h2>Teleprompter <small style="font-size:12px;font-weight:600;opacity:.5">v5</small></h2>
   <p>Toque para liberar a câmera e o microfone. O texto rola no topo da tela, perto da câmera frontal. Ao parar, o vídeo fica pronto para salvar.</p>
   <button class="b go" id="open">Abrir câmera</button>
   <p id="err" style="color:#ff8a80"></p>
@@ -103,6 +103,7 @@ textarea{width:100%;min-height:50vh;border-radius:12px;border:1px solid var(--li
   <h2>Vídeo gravado</h2>
   <video id="prev" playsinline controls></video>
   <p id="fmt"></p>
+  <p id="diag" style="font-size:12px;opacity:.6"></p>
   <div class="row">
     <button class="b go" id="share">Salvar no celular</button>
     <a class="b" id="dl" style="display:grid;place-items:center;text-decoration:none">Baixar arquivo</a>
@@ -188,21 +189,18 @@ async function openCam(){
   $('err').textContent='';
   try{
     stream=await navigator.mediaDevices.getUserMedia({
-      video:{facingMode:'user',width:{ideal:1080},height:{ideal:1920},aspectRatio:{ideal:9/16},frameRate:{ideal:30}},
-      audio:{echoCancellation:false,autoGainControl:false,noiseSuppression:true,sampleRate:{ideal:48000}}});
+      /* modo seguro: resolução nativa da câmera (sem forçar retrato nem trocar no meio) e áudio padrão do aparelho */
+      video:{facingMode:'user',width:{ideal:1280},height:{ideal:720},frameRate:{ideal:30}},
+      audio:true});
   }catch(e){$('err').textContent='Não consegui abrir a câmera: '+e.message+'. Confira a permissão de câmera e microfone do navegador.';return}
   track=stream.getVideoTracks()[0];
   const v=$('cam');v.srcObject=stream;v.play().catch(()=>{});
   $('start').classList.remove('on');
-  let [w,h]=await dims();
-  if(!is916(w,h)){ /* tenta o modo 16:9 da câmera, que em pé vira 9:16 */
-    try{await track.applyConstraints({width:{ideal:1920},height:{ideal:1080},frameRate:{ideal:30}});[w,h]=await dims()}catch(e){}
-  }
+  await dims();
   /* grava sempre direto da câmera: o caminho pelo canvas congela a imagem no celular (áudio segue e o vídeo para). O enquadramento 9:16 é feito na edição. */
   direct=true;
   document.body.classList.toggle('cv',!direct);
   if(!direct)startDraw();
-  setupZoom();
 }
 /* zoom óptico/hardware da câmera, quando o navegador permite */
 function setupZoom(){
@@ -236,7 +234,7 @@ async function keepAwake(on){
   try{if(on&&navigator.wakeLock)wake=await navigator.wakeLock.request('screen');else if(wake){await wake.release();wake=null}}catch(e){}
 }
 function mime(){
-  const c=['video/mp4;codecs=avc1.640028,mp4a.40.2','video/mp4;codecs=avc1.42E01E,mp4a.40.2','video/mp4;codecs=avc1,mp4a.40.2','video/mp4;codecs=avc1,mp4a','video/mp4','video/webm;codecs=vp9,opus','video/webm'];
+  const c=['video/mp4','video/webm'];
   return c.find(m=>window.MediaRecorder&&MediaRecorder.isTypeSupported(m))||'';
 }
 function startRec(){
@@ -246,7 +244,7 @@ function startRec(){
   const iv=setInterval(()=>{n--;if(n>0){c.textContent=n;return}
     clearInterval(iv);c.style.display='none';
     const m=mime();chunks=[];
-    rec=new MediaRecorder(recStream(),m?{mimeType:m,videoBitsPerSecond:8e6,audioBitsPerSecond:192e3}:undefined);
+    rec=new MediaRecorder(recStream(),m?{mimeType:m}:undefined);
     rec.ondataavailable=e=>{if(e.data.size)chunks.push(e.data)};
     rec.onstop=finish;
     rec.start();keepAwake(true);
@@ -265,7 +263,8 @@ function finish(){
   file=new File([blob],name,{type});
   const url=URL.createObjectURL(blob);
   $('prev').src=url;$('dl').href=url;$('dl').download=name;
-  $('fmt').textContent=(ext==='mp4'&&!/vp8|vp9|av01|opus/i.test(type))?'1080×1920 · 9:16 · MP4 — pronto para o Reels.':'Atenção: este navegador não gravou em MP4 H.264 e o Instagram pode recusar o arquivo. Use o Safari (iPhone) ou o Chrome atualizado (Android).';
+  {const ts=track&&track.getSettings?track.getSettings():{};$('diag').textContent=`v5 · ${ts.width||'?'}×${ts.height||'?'} · ${ts.frameRate?Math.round(ts.frameRate):'?'} fps · ${type} · ${(blob.size/1e6).toFixed(1)} MB · ${$('time').textContent}`}
+  $('fmt').textContent=(ext==='mp4'&&!/vp8|vp9|av01|opus/i.test(type))?'MP4 pronto. O enquadramento 9:16 é feito na edição.':'Atenção: este navegador não gravou em MP4 H.264 e o Instagram pode recusar o arquivo. Use o Safari (iPhone) ou o Chrome atualizado (Android).';
   $('done').classList.add('on');
 }
 
