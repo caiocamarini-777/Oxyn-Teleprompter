@@ -1,0 +1,222 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>Teleprompter</title>
+<style>
+:root{--acc:#ff7a1a;--ink:#f4f4f2;--bar:rgba(10,10,10,.82)}
+*{box-sizing:border-box;margin:0}
+html,body{height:100%;background:#000;color:var(--ink);font:16px/1.4 -apple-system,system-ui,Segoe UI,Roboto,sans-serif;overflow:hidden;-webkit-user-select:none;user-select:none}
+button,select,textarea{font:inherit;color:inherit}
+video#cam{position:fixed;inset:0;width:100%;height:100%;object-fit:cover;transform:scaleX(-1);background:#000}
+/* texto perto da câmera: faixa no topo */
+#prompt{position:fixed;left:0;right:0;top:env(safe-area-inset-top);height:38vh;background:linear-gradient(rgba(0,0,0,.78) 75%,rgba(0,0,0,0));overflow:hidden;z-index:2}
+#scroll{position:absolute;left:0;right:0;top:0;padding:14vh 6vw 40vh;font-weight:700;line-height:1.3;will-change:transform}
+#scroll p{margin-bottom:.9em}
+#scroll .hook{color:var(--acc)}
+#mark{position:fixed;left:0;right:0;top:calc(env(safe-area-inset-top) + 14vh);border-top:2px solid rgba(255,122,26,.6);z-index:3;pointer-events:none}
+/* controles */
+#ctl{position:fixed;left:0;right:0;bottom:0;z-index:4;padding:10px 12px calc(12px + env(safe-area-inset-bottom));background:linear-gradient(rgba(0,0,0,0),rgba(0,0,0,.85) 30%);display:grid;gap:10px}
+.row{display:flex;gap:8px;align-items:center;justify-content:center;flex-wrap:wrap}
+select,.b{min-height:44px;border-radius:12px;border:1px solid #333;background:var(--bar);padding:0 12px;font-weight:600}
+.sl{display:flex;align-items:center;gap:6px;font-size:13px;color:#bbb}
+.sl input{width:28vw;max-width:140px;accent-color:var(--acc)}
+#rec{width:72px;height:72px;border-radius:50%;border:4px solid #fff;background:transparent;display:grid;place-items:center;padding:0}
+#rec i{width:52px;height:52px;border-radius:50%;background:#e5322d;transition:all .2s}
+.recording #rec i{width:28px;height:28px;border-radius:6px}
+.recording .hide-rec{visibility:hidden}
+#time{font-variant-numeric:tabular-nums;font-weight:700;min-width:52px;text-align:center}
+.recording #time{color:#ff5a52}
+#count{position:fixed;inset:0;display:none;place-items:center;font-size:40vw;font-weight:800;color:var(--acc);z-index:9;background:rgba(0,0,0,.35)}
+/* telas */
+.sheet{position:fixed;inset:0;z-index:10;background:rgba(0,0,0,.92);display:none;flex-direction:column;gap:14px;padding:calc(20px + env(safe-area-inset-top)) 20px calc(20px + env(safe-area-inset-bottom));overflow:auto}
+.sheet.on{display:flex}
+.sheet h2{font-size:22px}
+.sheet p{color:#ccc}
+.go{background:var(--acc);border-color:var(--acc);color:#000;font-weight:800}
+textarea{width:100%;min-height:50vh;border-radius:12px;border:1px solid #333;background:#111;padding:12px;font-size:16px;-webkit-user-select:text;user-select:text}
+#prev{width:100%;max-height:55vh;border-radius:12px;background:#111}
+</style>
+</head>
+<body>
+<video id="cam" playsinline autoplay muted></video>
+<div id="prompt"><div id="scroll"></div></div>
+<div id="mark"></div>
+<div id="count"></div>
+
+<div id="ctl">
+  <div class="row hide-rec">
+    <select id="pick" aria-label="Roteiro"></select>
+    <button class="b" id="edit">Editar texto</button>
+    <button class="b" id="top">Início</button>
+  </div>
+  <div class="row hide-rec">
+    <label class="sl">Velocidade <input id="spd" type="range" min="1" max="10" value="4"></label>
+    <label class="sl">Letra <input id="fnt" type="range" min="22" max="56" step="2" value="32"></label>
+  </div>
+  <div class="row">
+    <span id="time">0:00</span>
+    <button id="rec" aria-label="Gravar"><i></i></button>
+    <button class="b" id="pause" style="min-width:52px">❚❚</button>
+  </div>
+</div>
+
+<section class="sheet on" id="start">
+  <h2>Teleprompter</h2>
+  <p>Toque para liberar a câmera e o microfone. O texto rola no topo da tela, perto da câmera frontal. Ao parar, o vídeo fica pronto para salvar.</p>
+  <button class="b go" id="open">Abrir câmera</button>
+  <p id="err" style="color:#ff8a80"></p>
+</section>
+
+<section class="sheet" id="editor">
+  <h2>Editar roteiro</h2>
+  <p>Primeiro parágrafo é o gancho (fica em laranja). Separe parágrafos com linha em branco.</p>
+  <textarea id="ta"></textarea>
+  <div class="row"><button class="b" id="cancel">Cancelar</button><button class="b go" id="save">Salvar</button></div>
+</section>
+
+<section class="sheet" id="done">
+  <h2>Vídeo gravado</h2>
+  <video id="prev" playsinline controls></video>
+  <div class="row">
+    <button class="b go" id="share">Salvar no celular</button>
+    <a class="b" id="dl" style="display:grid;place-items:center;text-decoration:none">Baixar arquivo</a>
+  </div>
+  <button class="b" id="again">Gravar de novo</button>
+</section>
+
+<script>
+{
+const DEF=[
+ {t:'1. PIB (ter 08/12)',x:`Você sabia que o seu time já tem a desculpa perfeita para 2027? Saiu do IBGE semana passada: o PIB caiu 0,4%.
+
+E essa notícia vai virar a explicação para todo mês ruim do ano que vem.
+
+Mas faz um teste. Pega os últimos seis meses e olha só as três primeiras semanas de cada um.
+
+Se a venda só aparece no fim do mês, mês bom, mês ruim, mês bom, o problema não é a economia. É uma etapa do seu processo que está travando.
+
+Quem mede cada etapa sabe onde cortar e onde acelerar, mesmo num ano fraco. Quem não mede vai culpar o PIB.
+
+Me conta aqui: o seu mês ruim começa em qual etapa? Prospecção, reunião, proposta ou fechamento?`},
+ {t:'2. Comercial (qui 10/12)',x:`Se eu soubesse disso antes, não teria perdido tanto tempo culpando vendedor.
+
+Hoje, quando eu entro no comercial de uma empresa, o dono sempre quer que eu comece pelo time. Eu começo por três coisas que ninguém me mostra.
+
+Primeira: as últimas dez propostas perdidas e o motivo de cada uma. Se o motivo é sempre preço, ninguém investigou de verdade.
+
+Segunda: quanto tempo o lead espera pela primeira resposta. Lead que espera esfria.
+
+Terceira: quem do time sabe explicar, do começo ao fim, como a venda acontece. Se só o dono sabe, o processo não existe.
+
+Dá para fazer esse diagnóstico sozinho na segunda-feira. Me conta: qual dessas três a sua empresa não conseguiria me mostrar hoje?`},
+ {t:'3. Vendedor (sex 11/12)',x:`Se o seu melhor vendedor pedir demissão amanhã, quanto da sua receita sai junto com ele?
+
+Janeiro é o mês em que vendedor troca de empresa. E o dono costuma descobrir essa dependência no dia do aviso prévio.
+
+Faz um teste em cada conta grande. Tem dois contatos do lado do cliente e dois do seu lado? O histórico está no CRM? A próxima ação está registrada?
+
+Se alguma resposta for não, a carteira está na cabeça do vendedor. E ela vai embora com ele.
+
+Isso não é desconfiança. É processo. É o que faz a receita ficar quando alguém sai.
+
+Manda esse vídeo para o seu sócio antes do recesso.`}
+];
+const $=id=>document.getElementById(id);
+const st={get(k,d){try{const v=localStorage.getItem('tp-'+k);return v==null?d:JSON.parse(v)}catch(e){return d}},set(k,v){try{localStorage.setItem('tp-'+k,JSON.stringify(v))}catch(e){}}};
+let S=st.get('scripts',null)||DEF.map(s=>({...s}));
+let cur=Math.min(st.get('cur',0),S.length-1);
+let stream=null,rec=null,chunks=[],blob=null,file=null;
+let y=0,scrolling=false,last=0,t0=0,clock=null;
+const scroll=$('scroll');
+const esc=s=>s.replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+
+function render(){
+  $('pick').innerHTML=S.map((s,i)=>`<option value="${i}"${i===cur?' selected':''}>${esc(s.t)}</option>`).join('');
+  scroll.innerHTML=S[cur].x.split(/\n\s*\n/).map((p,i)=>`<p${i===0?' class="hook"':''}>${esc(p.trim())}</p>`).join('');
+  y=0;apply();
+}
+function apply(){scroll.style.transform=`translateY(${-y}px)`}
+function setFont(v){scroll.style.fontSize=v+'px';st.set('fnt',v)}
+function frame(t){
+  if(!scrolling)return;
+  const dt=last?(t-last)/1000:0;last=t;
+  y+=(+$('spd').value)*12*dt;
+  const max=scroll.scrollHeight-$('prompt').clientHeight*0.4;
+  if(y>max){y=max;scrolling=false}
+  apply();requestAnimationFrame(frame);
+}
+function go(){if(scrolling)return;scrolling=true;last=0;$('pause').textContent='❚❚';requestAnimationFrame(frame)}
+function hold(){scrolling=false;$('pause').textContent='▶'}
+
+async function openCam(){
+  $('err').textContent='';
+  try{
+    stream=await navigator.mediaDevices.getUserMedia({
+      video:{facingMode:'user',width:{ideal:1080},height:{ideal:1920},frameRate:{ideal:30}},
+      audio:{echoCancellation:true,noiseSuppression:true}});
+    $('cam').srcObject=stream;$('start').classList.remove('on');
+  }catch(e){$('err').textContent='Não consegui abrir a câmera: '+e.message+'. Confira a permissão de câmera e microfone do navegador.'}
+}
+function mime(){
+  const c=['video/mp4;codecs=avc1,mp4a','video/mp4','video/webm;codecs=vp9,opus','video/webm'];
+  return c.find(m=>window.MediaRecorder&&MediaRecorder.isTypeSupported(m))||'';
+}
+function startRec(){
+  if(!stream){$('start').classList.add('on');return}
+  let n=3;const c=$('count');c.style.display='grid';c.textContent=n;
+  y=0;apply();
+  const iv=setInterval(()=>{n--;if(n>0){c.textContent=n;return}
+    clearInterval(iv);c.style.display='none';
+    const m=mime();chunks=[];
+    rec=new MediaRecorder(stream,m?{mimeType:m,videoBitsPerSecond:8e6}:undefined);
+    rec.ondataavailable=e=>{if(e.data.size)chunks.push(e.data)};
+    rec.onstop=finish;
+    rec.start(1000);
+    document.body.classList.add('recording');
+    t0=Date.now();clock=setInterval(tick,250);
+    go();
+  },800);
+}
+function tick(){const s=Math.floor((Date.now()-t0)/1000);$('time').textContent=Math.floor(s/60)+':'+String(s%60).padStart(2,'0')}
+function stopRec(){if(rec&&rec.state!=='inactive')rec.stop();hold();clearInterval(clock);document.body.classList.remove('recording')}
+function finish(){
+  const type=rec.mimeType||'video/mp4';
+  const ext=type.includes('mp4')?'mp4':'webm';
+  blob=new Blob(chunks,{type});
+  const name=`reels-${S[cur].t.split(' ')[1].replace(/\W/g,'').toLowerCase()}-${new Date().toLocaleDateString('pt-BR').replace(/\//g,'-')}.${ext}`;
+  file=new File([blob],name,{type});
+  const url=URL.createObjectURL(blob);
+  $('prev').src=url;$('dl').href=url;$('dl').download=name;
+  $('done').classList.add('on');
+}
+
+$('open').onclick=openCam;
+$('rec').onclick=()=>{rec&&rec.state==='recording'?stopRec():startRec()};
+$('pause').onclick=()=>{scrolling?hold():go()};
+$('prompt').onclick=()=>{scrolling?hold():go()};
+$('top').onclick=()=>{hold();y=0;apply()};
+$('pick').onchange=e=>{cur=+e.target.value;st.set('cur',cur);hold();render()};
+$('spd').oninput=e=>st.set('spd',+e.target.value);
+$('fnt').oninput=e=>setFont(+e.target.value);
+$('edit').onclick=()=>{hold();$('ta').value=S[cur].x;$('editor').classList.add('on')};
+$('cancel').onclick=()=>$('editor').classList.remove('on');
+$('save').onclick=()=>{S[cur].x=$('ta').value.trim();st.set('scripts',S);$('editor').classList.remove('on');render()};
+$('share').onclick=async()=>{
+  try{
+    if(navigator.canShare&&navigator.canShare({files:[file]})){await navigator.share({files:[file]});return}
+  }catch(e){if(e.name==='AbortError')return}
+  $('dl').click();
+};
+$('again').onclick=()=>{$('done').classList.remove('on');URL.revokeObjectURL($('prev').src);y=0;apply();$('time').textContent='0:00'};
+
+$('spd').value=st.get('spd',4);
+const f=st.get('fnt',32);$('fnt').value=f;setFont(f);
+render();
+if(!navigator.mediaDevices||!navigator.mediaDevices.getUserMedia){$('err').textContent='Este navegador não libera a câmera aqui. Abra o link direto no Safari ou no Chrome.'}
+}
+</script>
+</body>
+</html>
